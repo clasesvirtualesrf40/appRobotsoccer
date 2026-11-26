@@ -178,6 +178,8 @@ html_code = """
     let rxCharacteristic = null;
     let lastSentCmd = "5";
     let activeKeyCmd = null;
+    let isWriting = false;
+    let pendingCmd = null;
 
     const statusEl = document.getElementById("status");
     const cmdInfoEl = document.getElementById("cmdInfo");
@@ -210,28 +212,39 @@ html_code = """
         `Teclado: Flechas, WASD o 2/8/4/6 (suelta para frenar; 5 o Espacio detiene)`;
     }
 
-    async function sendCommand(cmd, force = false) {
-      if (!force && cmd === lastSentCmd) return;
+    function enqueueCommand(cmd, force = false) {
+      if (!force && cmd === lastSentCmd && !pendingCmd) return;
+      pendingCmd = cmd;
       lastSentCmd = cmd;
       updateHint(cmd);
-
-      if (!rxCharacteristic) return;
-      try {
-        const payload = new TextEncoder().encode(cmd);
-        if (rxCharacteristic.writeValueWithoutResponse) {
-          await rxCharacteristic.writeValueWithoutResponse(payload);
-        } else {
-          await rxCharacteristic.writeValue(payload);
-        }
-      } catch (err) {
-        console.error("Error BLE:", err);
-      }
+      flushQueue();
     }
 
-    async function stopRobot() {
+    function flushQueue() {
+      if (isWriting || !pendingCmd) return;
+      const cmdToSend = pendingCmd;
+      pendingCmd = null;
+
+      if (!rxCharacteristic) return;
+      isWriting = true;
+
+      const payload = new TextEncoder().encode(cmdToSend);
+      const writePromise = rxCharacteristic.writeValueWithoutResponse
+        ? rxCharacteristic.writeValueWithoutResponse(payload)
+        : rxCharacteristic.writeValue(payload);
+
+      writePromise
+        .catch((err) => console.error("Error BLE:", err))
+        .finally(() => {
+          isWriting = false;
+          if (pendingCmd) flushQueue();
+        });
+    }
+
+    function stopRobot() {
       activeKeyCmd = null;
       ctrlButtons.forEach((b) => b.classList.remove("active"));
-      await sendCommand("5");
+      enqueueCommand("5");
     }
 
     btnConnect.addEventListener("click", async () => {
@@ -250,6 +263,8 @@ html_code = """
         bleDevice.addEventListener("gattserverdisconnected", () => {
           rxCharacteristic = null;
           lastSentCmd = "5";
+          pendingCmd = null;
+          isWriting = false;
           btnDisconnect.disabled = true;
           setStatus("Robot desconectado");
         });
@@ -266,31 +281,30 @@ html_code = """
       }
     });
 
-    btnDisconnect.addEventListener("click", async () => {
-      await sendCommand("5", true);
+    btnDisconnect.addEventListener("click", () => {
+      enqueueCommand("5", true);
       if (bleDevice && bleDevice.gatt && bleDevice.gatt.connected) {
         bleDevice.gatt.disconnect();
       }
     });
 
-    // Control táctil y con ratón (con captura de puntero para evitar que se quede pegado)
     ctrlButtons.forEach((btn) => {
       const cmd = btn.dataset.cmd;
 
-      btn.addEventListener("pointerdown", async (e) => {
+      btn.addEventListener("pointerdown", (e) => {
         e.preventDefault();
         try {
           btn.setPointerCapture(e.pointerId);
         } catch (_) {}
         setButtonVisual(cmd, true);
-        await sendCommand(cmd);
+        enqueueCommand(cmd);
       });
 
-      const releasePointer = async (e) => {
+      const releasePointer = (e) => {
         e.preventDefault();
         setButtonVisual(cmd, false);
         if (cmd !== "5") {
-          await sendCommand("5");
+          enqueueCommand("5");
         }
       };
 
@@ -299,7 +313,6 @@ html_code = """
       btn.addEventListener("contextmenu", (e) => e.preventDefault());
     });
 
-    // Mapeo de teclas de laptop
     function mapKeyToCommand(key) {
       const k = key.toLowerCase();
       if (key === "ArrowUp" || k === "w" || k === "2") return "2";
@@ -310,7 +323,7 @@ html_code = """
       return null;
     }
 
-    window.addEventListener("keydown", async (e) => {
+    window.addEventListener("keydown", (e) => {
       const cmd = mapKeyToCommand(e.key);
       if (!cmd) return;
 
@@ -320,7 +333,7 @@ html_code = """
       if (e.repeat) return;
 
       if (cmd === "5") {
-        await stopRobot();
+        stopRobot();
         setButtonVisual("5", true);
         setTimeout(() => setButtonVisual("5", false), 150);
         return;
@@ -331,22 +344,21 @@ html_code = """
       }
       activeKeyCmd = cmd;
       setButtonVisual(cmd, true);
-      await sendCommand(cmd);
+      enqueueCommand(cmd);
     });
 
-    window.addEventListener("keyup", async (e) => {
+    window.addEventListener("keyup", (e) => {
       const cmd = mapKeyToCommand(e.key);
       if (!cmd || cmd === "5") return;
 
       setButtonVisual(cmd, false);
       if (activeKeyCmd === cmd) {
-        await stopRobot();
+        stopRobot();
       }
     });
 
-    // Freno de seguridad si se cambia de ventana o pestaña en la laptop
-    window.addEventListener("blur", async () => {
-      await stopRobot();
+    window.addEventListener("blur", () => {
+      stopRobot();
     });
   </script>
 </body>
