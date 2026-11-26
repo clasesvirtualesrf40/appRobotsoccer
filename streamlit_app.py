@@ -8,31 +8,36 @@ st.set_page_config(
 )
 
 st.markdown("### Robots Factory 4.0 — Control BLE")
-st.caption("Usa Chrome/Edge en Windows o el navegador Bluefy en iPhone/iPad.")
+st.caption("Táctil (iPad / iPhone / portátil táctil), ratón o teclado de laptop.")
 
 html_code = """
 <!DOCTYPE html>
 <html lang="es">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <style>
-    * { box-sizing: border-box; }
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
     body {
       font-family: system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
       background: #0f172a;
       color: #f8fafc;
       margin: 0;
-      padding: 16px;
+      padding: 14px;
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 16px;
-      touch-action: manipulation;
+      gap: 14px;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
     }
     .box {
       width: 100%;
-      max-width: 380px;
+      max-width: 390px;
       background: #1e293b;
       border: 1px solid #334155;
       border-radius: 16px;
@@ -54,6 +59,7 @@ html_code = """
       cursor: pointer;
       user-select: none;
       -webkit-user-select: none;
+      -webkit-touch-callout: none;
     }
     .btn-connect {
       background: #2563eb;
@@ -75,17 +81,30 @@ html_code = """
     }
     .pad {
       display: grid;
-      grid-template-columns: repeat(3, 88px);
-      grid-template-rows: repeat(3, 88px);
+      grid-template-columns: repeat(3, 92px);
+      grid-template-rows: repeat(3, 92px);
       gap: 12px;
       margin-top: 4px;
+      touch-action: none;
     }
     .ctrl {
       background: #1e293b;
       color: #ffffff;
       border: 2px solid #3b82f6;
-      font-size: 1.6rem;
+      font-size: 1.55rem;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 2px;
+      touch-action: none;
     }
+    .ctrl small {
+      font-size: 0.7rem;
+      font-weight: 600;
+      color: #cbd5e1;
+    }
+    .ctrl.active,
     .ctrl:active {
       background: #2563eb;
       transform: scale(0.96);
@@ -94,13 +113,19 @@ html_code = """
       background: #dc2626;
       border-color: #ef4444;
     }
+    .stop.active,
+    .stop:active {
+      background: #b91c1c;
+    }
     .empty {
       visibility: hidden;
     }
-    .cmd-info {
-      font-size: 0.85rem;
+    .hint {
+      font-size: 0.82rem;
       color: #cbd5e1;
       text-align: center;
+      line-height: 1.4;
+      max-width: 390px;
     }
   </style>
 </head>
@@ -111,21 +136,39 @@ html_code = """
     <button id="btnDisconnect" class="btn-disconnect" disabled>Desconectar</button>
   </div>
 
-  <div class="pad">
+  <div class="pad" id="controlPad">
     <div class="empty"></div>
-    <button class="ctrl" data-cmd="2" title="Adelante (2)">▲</button>
+    <button class="ctrl" data-cmd="2" aria-label="Adelante">
+      <span>▲</span>
+      <small>↑ / 2 / W</small>
+    </button>
     <div class="empty"></div>
 
-    <button class="ctrl" data-cmd="4" title="Izquierda (4)">◀</button>
-    <button class="ctrl stop" data-cmd="5" title="Detener (5)">■</button>
-    <button class="ctrl" data-cmd="6" title="Derecha (6)">▶</button>
+    <button class="ctrl" data-cmd="4" aria-label="Izquierda">
+      <span>◀</span>
+      <small>← / 4 / A</small>
+    </button>
+    <button class="ctrl stop" data-cmd="5" aria-label="Detener">
+      <span>■</span>
+      <small>5 / Espacio</small>
+    </button>
+    <button class="ctrl" data-cmd="6" aria-label="Derecha">
+      <span>▶</span>
+      <small>→ / 6 / D</small>
+    </button>
 
     <div class="empty"></div>
-    <button class="ctrl" data-cmd="8" title="Retroceder (8)">▼</button>
+    <button class="ctrl" data-cmd="8" aria-label="Retroceder">
+      <span>▼</span>
+      <small>↓ / 8 / S</small>
+    </button>
     <div class="empty"></div>
   </div>
 
-  <div id="cmdInfo" class="cmd-info">Último comando: 5 (Detenido)</div>
+  <div id="cmdInfo" class="hint">
+    Último comando: 5 (Detenido)<br />
+    Teclado: Flechas, WASD o 2/8/4/6 (suelta para frenar; 5 o Espacio detiene)
+  </div>
 
   <script>
     const SERVICE_UUID = "6e400001-b5a3-f393-e0a9-e50e24dcca9e";
@@ -133,18 +176,45 @@ html_code = """
 
     let bleDevice = null;
     let rxCharacteristic = null;
+    let lastSentCmd = "5";
+    let activeKeyCmd = null;
 
     const statusEl = document.getElementById("status");
     const cmdInfoEl = document.getElementById("cmdInfo");
     const btnConnect = document.getElementById("btnConnect");
     const btnDisconnect = document.getElementById("btnDisconnect");
+    const ctrlButtons = Array.from(document.querySelectorAll(".ctrl"));
 
     function setStatus(msg) {
       statusEl.textContent = msg;
     }
 
-    async function sendCommand(cmd) {
-      cmdInfoEl.textContent = `Último comando: ${cmd}`;
+    function setButtonVisual(cmd, isActive) {
+      ctrlButtons.forEach((btn) => {
+        if (btn.dataset.cmd === cmd) {
+          btn.classList.toggle("active", isActive);
+        }
+      });
+    }
+
+    function updateHint(cmd) {
+      const labels = {
+        "2": "2 (Adelante)",
+        "8": "8 (Retroceder)",
+        "4": "4 (Izquierda)",
+        "6": "6 (Derecha)",
+        "5": "5 (Detenido)"
+      };
+      cmdInfoEl.innerHTML =
+        `Último comando: ${labels[cmd] || cmd}<br />` +
+        `Teclado: Flechas, WASD o 2/8/4/6 (suelta para frenar; 5 o Espacio detiene)`;
+    }
+
+    async function sendCommand(cmd, force = false) {
+      if (!force && cmd === lastSentCmd) return;
+      lastSentCmd = cmd;
+      updateHint(cmd);
+
       if (!rxCharacteristic) return;
       try {
         const payload = new TextEncoder().encode(cmd);
@@ -156,6 +226,12 @@ html_code = """
       } catch (err) {
         console.error("Error BLE:", err);
       }
+    }
+
+    async function stopRobot() {
+      activeKeyCmd = null;
+      ctrlButtons.forEach((b) => b.classList.remove("active"));
+      await sendCommand("5");
     }
 
     btnConnect.addEventListener("click", async () => {
@@ -173,6 +249,7 @@ html_code = """
 
         bleDevice.addEventListener("gattserverdisconnected", () => {
           rxCharacteristic = null;
+          lastSentCmd = "5";
           btnDisconnect.disabled = true;
           setStatus("Robot desconectado");
         });
@@ -190,34 +267,90 @@ html_code = """
     });
 
     btnDisconnect.addEventListener("click", async () => {
-      await sendCommand("5");
+      await sendCommand("5", true);
       if (bleDevice && bleDevice.gatt && bleDevice.gatt.connected) {
         bleDevice.gatt.disconnect();
       }
     });
 
-    document.querySelectorAll(".ctrl").forEach((btn) => {
+    // Control táctil y con ratón (con captura de puntero para evitar que se quede pegado)
+    ctrlButtons.forEach((btn) => {
       const cmd = btn.dataset.cmd;
 
-      btn.addEventListener("pointerdown", (e) => {
+      btn.addEventListener("pointerdown", async (e) => {
         e.preventDefault();
-        sendCommand(cmd);
+        try {
+          btn.setPointerCapture(e.pointerId);
+        } catch (_) {}
+        setButtonVisual(cmd, true);
+        await sendCommand(cmd);
       });
 
-      const stopOnRelease = (e) => {
+      const releasePointer = async (e) => {
         e.preventDefault();
+        setButtonVisual(cmd, false);
         if (cmd !== "5") {
-          sendCommand("5");
+          await sendCommand("5");
         }
       };
 
-      btn.addEventListener("pointerup", stopOnRelease);
-      btn.addEventListener("pointerleave", stopOnRelease);
-      btn.addEventListener("pointercancel", stopOnRelease);
+      btn.addEventListener("pointerup", releasePointer);
+      btn.addEventListener("pointercancel", releasePointer);
+      btn.addEventListener("contextmenu", (e) => e.preventDefault());
+    });
+
+    // Mapeo de teclas de laptop
+    function mapKeyToCommand(key) {
+      const k = key.toLowerCase();
+      if (key === "ArrowUp" || k === "w" || k === "2") return "2";
+      if (key === "ArrowDown" || k === "s" || k === "8") return "8";
+      if (key === "ArrowLeft" || k === "a" || k === "4") return "4";
+      if (key === "ArrowRight" || k === "d" || k === "6") return "6";
+      if (k === "5" || key === " " || key === "Escape") return "5";
+      return null;
+    }
+
+    window.addEventListener("keydown", async (e) => {
+      const cmd = mapKeyToCommand(e.key);
+      if (!cmd) return;
+
+      if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", " "].includes(e.key)) {
+        e.preventDefault();
+      }
+      if (e.repeat) return;
+
+      if (cmd === "5") {
+        await stopRobot();
+        setButtonVisual("5", true);
+        setTimeout(() => setButtonVisual("5", false), 150);
+        return;
+      }
+
+      if (activeKeyCmd && activeKeyCmd !== cmd) {
+        setButtonVisual(activeKeyCmd, false);
+      }
+      activeKeyCmd = cmd;
+      setButtonVisual(cmd, true);
+      await sendCommand(cmd);
+    });
+
+    window.addEventListener("keyup", async (e) => {
+      const cmd = mapKeyToCommand(e.key);
+      if (!cmd || cmd === "5") return;
+
+      setButtonVisual(cmd, false);
+      if (activeKeyCmd === cmd) {
+        await stopRobot();
+      }
+    });
+
+    // Freno de seguridad si se cambia de ventana o pestaña en la laptop
+    window.addEventListener("blur", async () => {
+      await stopRobot();
     });
   </script>
 </body>
 </html>
 """
 
-components.html(html_code, height=580)
+components.html(html_code, height=640)
